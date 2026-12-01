@@ -4,41 +4,40 @@ const path = require("node:path");
 const test = require("node:test");
 const { createOnlineCustomerDevelopmentHandler } = require("../api/customer-development");
 
-test("线上获客在并发查询前为去重后的官网预留额度", async () => {
+test("线上获客只查询去重后的官网，并拒绝过长的批量查询", async () => {
   const calls = [];
   const handler = createOnlineCustomerDevelopmentHandler({
     env: {
       HUNTER_API_KEY: "synthetic-key",
-      KV_REST_API_URL: "https://redis.example.com/",
-      KV_REST_API_TOKEN: "synthetic-token"
+      CUSTOMER_DEV_TRIAL_IPS: "192.0.2.1"
     },
-    fetchImpl: async (url, options) => {
-      calls.push({ url: String(url), body: options.body });
-      return String(url).includes("redis.example.com")
-        ? Response.json({ result: 1 })
-        : Response.json({ data: { emails: [] } });
+    fetchImpl: async (url) => {
+      calls.push(url.searchParams.get("domain"));
+      return Response.json({ data: { emails: [] } });
     }
   });
-  const headers = { origin: "https://wmww-g.github.io" };
+  const headers = { origin: "https://wmww-g.github.io", "x-vercel-forwarded-for": "192.0.2.1" };
   const body = { function_name: "get_contact", company_website: "kerbl.pet\nkerbl.com\nexample.com" };
   const response = { setHeader() {}, end() {} };
   await handler({ method: "POST", body, headers }, response);
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(JSON.parse(calls[0].body).slice(-2), ["2", "30"]);
-  assert.deepEqual(calls.slice(1).map(call => new URL(call.url).searchParams.get("domain")), ["kerbl.com", "example.com"]);
+  assert.deepEqual(calls, ["kerbl.com", "example.com"]);
+  body.company_website = Array.from({ length: 21 }, (_, i) => `test${i}.example.com`).join("\n");
+  await handler({ method: "POST", body, headers }, response);
+  assert.equal(response.statusCode, 400);
+  assert.equal(calls.length, 2);
 });
 
-test("线上获客用完试用额度后不向 Dify 发送搜索", async () => {
+test("线上试用只在开通的网络调用 Dify", async () => {
   const calls = [];
   const handler = createOnlineCustomerDevelopmentHandler({
     env: {
       DIFY_SERPER_LEADS_API_KEY: "synthetic-key",
-      KV_REST_API_URL: "https://redis.example.com/",
-      KV_REST_API_TOKEN: "synthetic-token"
+      CUSTOMER_DEV_TRIAL_IPS: "192.0.2.1"
     },
     fetchImpl: async (url) => {
       calls.push(String(url));
-      return Response.json({ result: 0 });
+      return Response.json({ data: { status: "succeeded", outputs: { leads: [] } } });
     }
   });
   const response = { setHeader() {}, end() {} };
@@ -47,8 +46,13 @@ test("线上获客用完试用额度后不向 Dify 发送搜索", async () => {
   assert.equal(response.statusCode, 403);
   assert.equal(calls.length, 0);
   await handler({ method: "POST", body, headers: { origin: "https://wmww-g.github.io" } }, response);
-  assert.equal(response.statusCode, 429);
-  assert.deepEqual(calls, ["https://redis.example.com/"]);
+  assert.equal(response.statusCode, 403);
+  assert.equal(calls.length, 0);
+  await handler({ method: "POST", body, headers: {
+    origin: "https://wmww-g.github.io", "x-vercel-forwarded-for": "192.0.2.1"
+  } }, response);
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(calls, ["https://api.dify.ai/v1/workflows/run"]);
 });
 
 const projectRoot = path.join(__dirname, "..");
