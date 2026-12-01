@@ -88,6 +88,7 @@ test("GitHub Pages 使用明确标注的演示公司且不请求不存在的 PDL
   assert.match(appSource, /\.endsWith\("\.github\.io"\)/);
   assert.match(appSource, /function buildCustomerDevGitHubDemoResult\(brief, sortMode/);
   assert.match(appSource, /if \(isCustomerDevGitHubDemoHost\(\)\) \{\s*return buildCustomerDevGitHubDemoResult/s);
+  assert.match(appSource, /isCustomerDevGitHubDemoHost\(\)\s*&& !isCustomerDevLiveGoogle\(\)\s*&& \["results", "contacts"\]/);
   assert.match(appSource, /GitHub Pages 演示数据/);
   assert.match(appSource, /enterprise-\$\{paddedNumber\}\.example\.com/);
   assert.match(appSource, /function buildCustomerDevMockCompanyName\(config, market, index\)/);

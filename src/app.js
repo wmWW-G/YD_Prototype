@@ -8593,7 +8593,7 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
     || CUSTOMER_DEV_SORT_OPTIONS[0];
   const resultCountText = new Intl.NumberFormat("zh-CN").format(total);
   const isMap = ["foursquare", "foursquare-demo"].includes(state.customerDevDataMode) || state.customerDevSource === "map";
-  const isWebSearch = state.customerDevDataMode === "web-search";
+  const isWebSearch = state.customerDevDataMode === "web-search" || isCustomerDevLiveGoogle();
   const mockSourceConfig = isWebSearch ? null : CUSTOMER_DEV_MOCK_SOURCE_CONFIG[state.customerDevSource] || null;
   const isMockSource = Boolean(mockSourceConfig) || String(state.customerDevDataMode).startsWith("mock-");
   const isDemo = ["demo", "foursquare-demo"].includes(state.customerDevDataMode) || isMockSource;
@@ -17852,10 +17852,11 @@ function applyRoute() {
       state.customerDevRevealedEmails.add(`${state.customerDevSelectedLeadId}-${route.revealEmailIndex}`);
     }
 
-    // GitHub Pages 的结果页可能被直接分享或收藏。静态环境没有 Python API，
-    // 因此直接进入结果/联系人路由时也要预先填入演示数据，不能先渲染 404 空态。
+    // GitHub Pages 的静态来源用演示名单支持结果页深链接。
+    // Google 保留真实搜索的空结果和错误，不能用演示名单覆盖。
     if (
       isCustomerDevGitHubDemoHost()
+      && !isCustomerDevLiveGoogle()
       && ["results", "contacts"].includes(state.customerDevPhase)
       && state.customerDevLeads.length === 0
     ) {
