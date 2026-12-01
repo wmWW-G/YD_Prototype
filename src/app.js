@@ -572,12 +572,13 @@ const customerDevCountryCodeCache = new Map();
  * - Cloudflare 聊天接口负责长 SSE，避免 Vercel 300 秒函数时限中断长任务。
  * - 浏览器永远拿不到已保存的原始 Key，只能看到“已配置”和应用名称。
  *
- * @type {{ config: string, chat: string, kassCrm: string }}
+ * @type {{ config: string, chat: string, kassCrm: string, customerDevelopment: string }}
  */
 const DIFY_PROXY_ENDPOINTS = Object.freeze({
   config: "https://yd-prototype-dify-proxy.vercel.app/api/dify-config",
   chat: "https://yd-prototype-dify-chat.gardengaoo.workers.dev/api/dify-chat",
-  kassCrm: "https://yd-prototype-dify-proxy.vercel.app/api/kass-crm"
+  kassCrm: "https://yd-prototype-dify-proxy.vercel.app/api/kass-crm",
+  customerDevelopment: "https://yd-prototype-dify-proxy.vercel.app/api/customer-development"
 });
 
 /**
@@ -6889,15 +6890,16 @@ function normalizeCustomerDevPdlLead(company, brief) {
  * @throws {Error} 本函数只读取浏览器地址，不主动抛异常。
  *
  * GitHub Pages 只能托管静态文件，无法运行本项目的 Python + DuckDB 接口。
- * 因此这里使用域名做明确分流：GitHub Pages 展示演示数据，本机和其他部署
- * 环境仍请求真实 PDL 接口，真实接口故障时也不会被演示数据掩盖。
+ * 地图和企业数据库在 GitHub Pages 展示演示数据，本机和其他部署环境请求真实接口。
+ * Google 可单独通过 Vercel 请求真实结果。
  */
 function isCustomerDevGitHubDemoHost() {
   return String(window.location.hostname || "").toLowerCase().endsWith(".github.io");
 }
 
 function isCustomerDevLiveGoogle() {
-  return state.customerDevSource === "google" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  return state.customerDevSource === "google"
+    && ["localhost", "127.0.0.1", "wmww-g.github.io"].includes(window.location.hostname);
 }
 
 /**
@@ -7319,7 +7321,8 @@ async function fetchCustomerDevHunterContacts(lead) {
 }
 
 async function requestCustomerDevWeb(action) {
-  const response = await fetch("/api/customer-development", {
+  const endpoint = isCustomerDevGitHubDemoHost() ? DIFY_PROXY_ENDPOINTS.customerDevelopment : "/api/customer-development";
+  const response = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(action)

@@ -2,6 +2,54 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const { createOnlineCustomerDevelopmentHandler } = require("../api/customer-development");
+
+test("线上获客在并发查询前为去重后的官网预留额度", async () => {
+  const calls = [];
+  const handler = createOnlineCustomerDevelopmentHandler({
+    env: {
+      HUNTER_API_KEY: "synthetic-key",
+      KV_REST_API_URL: "https://redis.example.com/",
+      KV_REST_API_TOKEN: "synthetic-token"
+    },
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), body: options.body });
+      return String(url).includes("redis.example.com")
+        ? Response.json({ result: 1 })
+        : Response.json({ data: { emails: [] } });
+    }
+  });
+  const headers = { origin: "https://wmww-g.github.io" };
+  const body = { function_name: "get_contact", company_website: "kerbl.pet\nkerbl.com\nexample.com" };
+  const response = { setHeader() {}, end() {} };
+  await handler({ method: "POST", body, headers }, response);
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(JSON.parse(calls[0].body).slice(-2), ["2", "30"]);
+  assert.deepEqual(calls.slice(1).map(call => new URL(call.url).searchParams.get("domain")), ["kerbl.com", "example.com"]);
+});
+
+test("线上获客用完试用额度后不向 Dify 发送搜索", async () => {
+  const calls = [];
+  const handler = createOnlineCustomerDevelopmentHandler({
+    env: {
+      DIFY_SERPER_LEADS_API_KEY: "synthetic-key",
+      KV_REST_API_URL: "https://redis.example.com/",
+      KV_REST_API_TOKEN: "synthetic-token"
+    },
+    fetchImpl: async (url) => {
+      calls.push(String(url));
+      return Response.json({ result: 0 });
+    }
+  });
+  const response = { setHeader() {}, end() {} };
+  const body = { function_name: "search_leads", keyword: "pet supplies" };
+  await handler({ method: "POST", body, headers: {} }, response);
+  assert.equal(response.statusCode, 403);
+  assert.equal(calls.length, 0);
+  await handler({ method: "POST", body, headers: { origin: "https://wmww-g.github.io" } }, response);
+  assert.equal(response.statusCode, 429);
+  assert.deepEqual(calls, ["https://redis.example.com/"]);
+});
 
 const projectRoot = path.join(__dirname, "..");
 const appSource = fs.readFileSync(path.join(projectRoot, "src/app.js"), "utf8");

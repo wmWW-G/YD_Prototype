@@ -9,6 +9,9 @@
     "api/kass-crm.js": {
       "maxDuration": 60
     },
+    "api/customer-development.js": {
+      "maxDuration": 90
+    },
     "api/dify-chat.js": {
       "maxDuration": 300
     },
