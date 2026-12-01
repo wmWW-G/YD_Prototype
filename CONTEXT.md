@@ -7,8 +7,27 @@
 - 扩量版已在原 Dify 应用发布。按「德国 + 宠物用品 + 批发商」试跑，最终草稿返回 17 家，其中 16 家有官网，GitHub Pages 正式入口返回 19 家，全部有官网并能发起邮箱查询；旧版同条件实测 5–7 家。实际条数随搜索条件与结果变化。回退可使用 Dify 版本历史中的扩量前版本及 Git `823140a` 对应 DSL。
 - 查邮箱先规范化域名并去重，兼容旧名单中的 `kerbl.pet`。在 Dify 迭代节点内同时查询最多 4 个域名，复用一个 HTTP 节点请求 Hunter Domain Search。数量上限直接传给 Hunter 的 `limit`，每个有返回的域名在 1 至 10 条内对应 1 个搜索积分。输出 `contacts` 按输入顺序和域名分组，包含 `domain` 和 `emails`，空数组表示没有匹配，null 表示该域名查询失败。`email` 为第一条结果。凭据从 Dify Secret `HUNTER_API_KEY` 读取，当前留空。真实查询响应会进入 Dify 运行记录，正式环境需先确认日志边界。
 - 并发版本已发布到 Dify Cloud。Hunter 官方测试值下，8 个域名各查 1 条，串行耗时 3.744 秒，4 路并发耗时 1.059 秒，输出维持输入顺序。发布版保留并行，已移除官方测试值。本地 CLI 0.1.0 无法解析 Dify 原生 `iteration-start`，以云端测试为准。
-- [线上客户开发](https://wmww-g.github.io/YD_Prototype/#/customer-development) 限 Google 搜索获客。GitHub Pages 通过 Vercel 调用 `/api/customer-development`，本机则使用 `npm run dev:operations` 启动的同源接口。两端沿用 `function_name` 和五个线索字段。单条与批量按钮都为每站请求最多 10 个公开通用邮箱，按实际命中结果展示。
+- [线上客户开发](https://wmww-g.github.io/YD_Prototype/#/customer-development) 通过已有获客代理调用同一个 Workflow。GitHub Pages 通过 Vercel 调用 `/api/customer-development`，本机则使用 `npm run dev:operations` 启动的同源接口。两端沿用 `function_name` 和五个线索字段。单条与批量按钮都为每站请求最多 10 个公开通用邮箱，按实际命中结果展示。
 - 搜索调用已发布的 Dify Workflow。查邮箱由代理直连 Hunter，最多 4 路并发，邮箱仅用于当前页面。线上配置存入 Vercel Secret，Dify 的 Hunter 分支留空。线上试用仅向已配置的网络开放，批量每次最多查 20 个网站。
+
+### 客户开发渠道调用
+
+| 前端操作 | `function_name` | 请求与结果 |
+| --- | --- | --- |
+| Google 搜索获客 | `search_leads` | `keyword`、`target_country`、`target_buyer_type`。每轮最多 30 家 |
+| 领英获客 | `search_linkedin` | 同上，可传 `result_limit`，检索公开公司主页 |
+| 社媒获客 | `search_social` | 同上，检索 Facebook、Instagram 和 X 的公开企业账号或内容 |
+| TikTok 获客 | `search_tiktok` | 同上，检索公开商家账号或视频 |
+| 展会获客 | `search_exhibitors` | 同上，按产品或展会名找官方参展商。结果可带 `exhibition_name`、`event_year` |
+| 地图结果 → 查最新数据 | `refresh_map_leads` | 同上，并传 `target_city`、ISO 两位 `country_code`。每轮最多 20 个地点，补充 `place_id`、`address`、`attribution` |
+| 企业数据库结果 → 查最新数据 | `refresh_company_leads` | 同上，并传 ISO 两位 `country_code`。按产品关键词和总部国家检索 Hunter Discover |
+| 获取联系方式 | `get_contact` | 可传多个 `company_website`，`contacts_per_website` 为 1 到 10。仍经现有后端 Hunter 代理 |
+
+新增搜索结果与 Google 一起通过 `leads` 和 `lead_count` 输出，通用五列按原命名。公开渠道的 `contact_url` 是可打开的主页、内容或参展商页面。前端详情显示渠道链接，有官网的公司可以按需查邮箱。公开渠道的单条联系方式按钮可在官网缺失时按公司名尝试唯一域名匹配。批量仍用已有官网。
+
+地图和企业数据库默认走 Foursquare 与 PDL。仅「查最新数据」触发外部查询。真实名单合并去重，静态演示名单由当次真实结果替换。地图按地点 ID 或名称和地址去重，企业按域名去重，无域名时按名称和国家去重。Google Maps 数据只随当前结果显示，按行标注来源，行业数据库由开发侧维护。
+
+Dify 需要环境变量 `GOOGLE_PLACES_API_KEY`、`HUNTER_DISCOVER_API_KEY`。已保留原有联系人入口及海关的原型页面。线上试用通过原有网络校验，海关无真实调用。
 
 ## 项目目标
 

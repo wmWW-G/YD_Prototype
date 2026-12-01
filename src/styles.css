@@ -5735,6 +5735,17 @@ body:has(.customer-dev-view-brief) .workspace {
   white-space: nowrap;
 }
 
+
+.customer-dev-data-row.is-google-places > td {
+  background-color: #f6f7f8;
+}
+
+.customer-dev-google-maps-attribution {
+  color: #1f1f1f;
+  font: 400 12px/1.5 Roboto, Arial, sans-serif;
+  white-space: nowrap;
+}
+
 .customer-dev-table-actions button,
 .customer-dev-table-actions a,
 .customer-dev-pagination button {

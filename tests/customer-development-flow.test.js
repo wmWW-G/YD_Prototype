@@ -35,6 +35,28 @@ test("线上获客只查询去重后的官网，并拒绝过长的批量查询",
   assert.equal(calls.length, 2);
 });
 
+test("没有官网的单条线索只在域名能够确认时查询邮箱", async () => {
+  const calls = [];
+  const handler = createOnlineCustomerDevelopmentHandler({
+    env: { HUNTER_API_KEY: "synthetic-key", CUSTOMER_DEV_TRIAL_IPS: "192.0.2.1" },
+    fetchImpl: async url => {
+      calls.push([url.pathname, url.searchParams.get("domain")]);
+      return Response.json(url.pathname.endsWith("domain-finder")
+        ? { data: [{ domain: "example.at" }, { domain: "example.de" }] }
+        : { data: { emails: [] } });
+    }
+  });
+  const response = { setHeader() {}, end() {} };
+  const headers = { origin: "https://wmww-g.github.io", "x-vercel-forwarded-for": "192.0.2.1" };
+  const body = { function_name: "get_contact", company_name: "Example", contacts_per_website: 10 };
+  await handler({ method: "POST", headers, body }, response);
+  assert.equal(response.statusCode, 404);
+  assert.deepEqual(calls, [["/v2/domain-finder", null]]);
+  await handler({ method: "POST", headers, body: { ...body, country_code: "DE" } }, response);
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(calls.slice(1), [["/v2/domain-finder", null], ["/v2/domain-search", "example.de"]]);
+});
+
 test("线上试用只在开通的网络调用 Dify", async () => {
   const calls = [];
   const handler = createOnlineCustomerDevelopmentHandler({
@@ -60,6 +82,42 @@ test("线上试用只在开通的网络调用 Dify", async () => {
   } }, response);
   assert.equal(response.statusCode, 200);
   assert.deepEqual(calls, ["https://api.dify.ai/v1/workflows/run"]);
+});
+
+test("同一个 Dify 应用按功能名搜索并返回对应的业务字段", async () => {
+  const sent = [];
+  const handler = createOnlineCustomerDevelopmentHandler({
+    env: { DIFY_SERPER_LEADS_API_KEY: "synthetic-key", CUSTOMER_DEV_TRIAL_IPS: "192.0.2.1" },
+    fetchImpl: async (_, config) => {
+      sent.push(JSON.parse(config.body).inputs);
+      return Response.json({ data: { status: "succeeded", outputs: { leads: [{
+        company_name: "Demo", country: "德国", website: "https://example.com",
+        contact_url: "https://example.com/exhibitor/demo", place_id: "test-place",
+        address: "Demo 1", exhibition_name: "Demo Expo", event_year: "2026"
+      }] } } });
+    }
+  });
+  const headers = { origin: "https://wmww-g.github.io", "x-vercel-forwarded-for": "192.0.2.1" };
+  let responseBody;
+  const response = { setHeader() {}, end(value) { responseBody = JSON.parse(value); } };
+  const inputs = { keyword: "光伏组件", target_country: "德国", country_code: "de", result_limit: 12 };
+  for (const function_name of ["search_linkedin", "search_social", "search_tiktok", "search_exhibitors",
+    "refresh_company_leads", "refresh_map_leads"]) {
+    await handler({ method: "POST", headers, body: {
+      ...inputs, function_name, target_city: function_name === "refresh_map_leads" ? "Munich" : ""
+    } }, response);
+    assert.equal(response.statusCode, 200);
+    assert.equal(sent.at(-1).function_name, function_name);
+    assert.equal(sent.at(-1).country_code, "DE");
+    assert.equal(sent.at(-1).result_limit, 12);
+    assert.equal(responseBody.lead_count, 1);
+    const [lead] = responseBody.leads;
+    assert.equal(lead.place_id, function_name === "refresh_map_leads" ? "test-place" : undefined);
+    assert.equal(lead.event_year, function_name === "search_exhibitors" ? "2026" : undefined);
+  }
+  await handler({ method: "POST", headers, body: { ...inputs, function_name: "search_customs" } }, response);
+  assert.equal(response.statusCode, 400);
+  assert.equal(sent.length, 6);
 });
 
 const projectRoot = path.join(__dirname, "..");
@@ -99,7 +157,7 @@ test("GitHub Pages 使用明确标注的演示公司且不请求不存在的 PDL
   assert.match(appSource, /\.endsWith\("\.github\.io"\)/);
   assert.match(appSource, /function buildCustomerDevGitHubDemoResult\(brief, sortMode/);
   assert.match(appSource, /if \(isCustomerDevGitHubDemoHost\(\)\) \{\s*return buildCustomerDevGitHubDemoResult/s);
-  assert.match(appSource, /isCustomerDevGitHubDemoHost\(\)\s*&& !isCustomerDevLiveGoogle\(\)\s*&& \["results", "contacts"\]/);
+  assert.match(appSource, /isCustomerDevGitHubDemoHost\(\)\s*&& !isCustomerDevLiveDiscovery\(\)[\s\S]{0,120}&& \["results", "contacts"\]/);
   assert.match(appSource, /GitHub Pages 演示数据/);
   assert.match(appSource, /enterprise-\$\{paddedNumber\}\.example\.com/);
   assert.match(appSource, /function buildCustomerDevMockCompanyName\(config, market, index\)/);
@@ -114,7 +172,7 @@ test("主原型使用当前前端缓存键", () => {
   );
   assert.match(
     indexSource,
-    /src\/styles\.css\?v=20260825-customer-dev-map-toolbar-v14/
+    /src\/styles\.css\?v=20261201-customer-channels-1/
   );
   assert.match(
     indexSource,
