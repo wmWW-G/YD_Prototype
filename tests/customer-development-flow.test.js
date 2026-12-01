@@ -12,16 +12,23 @@ test("线上获客只查询去重后的官网，并拒绝过长的批量查询",
       CUSTOMER_DEV_TRIAL_IPS: "192.0.2.1"
     },
     fetchImpl: async (url) => {
-      calls.push(url.searchParams.get("domain"));
+      calls.push({
+        domain: url.searchParams.get("domain"),
+        limit: url.searchParams.get("limit")
+      });
       return Response.json({ data: { emails: [] } });
     }
   });
   const headers = { origin: "https://wmww-g.github.io", "x-vercel-forwarded-for": "192.0.2.1" };
-  const body = { function_name: "get_contact", company_website: "kerbl.pet\nkerbl.com\nexample.com" };
+  const body = {
+    function_name: "get_contact",
+    company_website: "kerbl.pet\nkerbl.com\nexample.com",
+    contacts_per_website: 10
+  };
   const response = { setHeader() {}, end() {} };
   await handler({ method: "POST", body, headers }, response);
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(calls, ["kerbl.com", "example.com"]);
+  assert.deepEqual(calls, [{ domain: "kerbl.com", limit: "10" }, { domain: "example.com", limit: "10" }]);
   body.company_website = Array.from({ length: 21 }, (_, i) => `test${i}.example.com`).join("\n");
   await handler({ method: "POST", body, headers }, response);
   assert.equal(response.statusCode, 400);

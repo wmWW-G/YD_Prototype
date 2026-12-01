@@ -96,6 +96,7 @@ const USER_PREVIEW_DEFAULT_FIELD_IDS = ["logIndex", "usedAt", "userContact", "la
  */
 const CUSTOMER_DEV_SEARCH_DURATION_MS = 2400;
 const CUSTOMER_DEV_WEB_BUYER_TYPES = ["不限 / 智能推荐", "进口商", "批发商", "分销商", "经销商"];
+const CUSTOMER_DEV_WEB_CONTACT_LIMIT = 10;
 
 /**
  * 尚未接入真实服务的获客来源继续使用模拟联系人。
@@ -7359,7 +7360,9 @@ async function fetchCustomerDevGoogleLeads(brief) {
 
 async function fetchCustomerDevWebContacts(websites) {
   const result = await requestCustomerDevWeb({
-    function_name: "get_contact", company_website: websites.join("\n"), contacts_per_website: 1
+    function_name: "get_contact",
+    company_website: websites.join("\n"),
+    contacts_per_website: CUSTOMER_DEV_WEB_CONTACT_LIMIT
   });
   if (!Array.isArray(result.contacts)) throw new Error("暂时无法读取联系方式，请稍后再试。");
   return new Map(result.contacts.map(group => [group.domain, group.emails]));
@@ -8928,7 +8931,7 @@ function renderCustomerDevKnownContactsPanel(lead) {
 
   return `
     <div class="customer-dev-contact-page">
-      ${contacts.slice(0, 5).map((contact) => `
+      ${contacts.slice(0, lead.dataProvider === "web-search" ? CUSTOMER_DEV_WEB_CONTACT_LIMIT : 5).map((contact) => `
         <article class="customer-dev-contact-compact-row">
           <dl>
             <div>

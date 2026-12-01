@@ -6,7 +6,7 @@
 - 搜索流程为生成一条由产品、客户类型和国家组成的普通检索词 → Serper 0.0.11 搜索一次 → DeepSeek V4 Flash 整理名单 → 统计并输出。输出 `leads` 和 `lead_count`，每条只含 `company_name`、`country`、`buyer_type`、`website`、`contact_url`。联系页取这一次搜索中命中的同域链接，官网或联系页查不到时留空。已知的 `kerbl.pet` 仍归到企业主站 `kerbl.com`。
 - 查邮箱先规范化域名并去重，兼容旧名单中的 `kerbl.pet`。在 Dify 迭代节点内同时查询最多 4 个域名，复用一个 HTTP 节点请求 Hunter Domain Search。数量上限直接传给 Hunter 的 `limit`，每个有返回的域名在 1 至 10 条内对应 1 个搜索积分。输出 `contacts` 按输入顺序和域名分组，包含 `domain` 和 `emails`，空数组表示没有匹配，null 表示该域名查询失败。`email` 为第一条结果。凭据从 Dify Secret `HUNTER_API_KEY` 读取，当前留空。真实查询响应会进入 Dify 运行记录，正式环境需先确认日志边界。
 - 并发版本已发布到 Dify Cloud。Hunter 官方测试值下，8 个域名各查 1 条，串行耗时 3.744 秒，4 路并发耗时 1.059 秒，输出维持输入顺序。发布版保留并行，已移除官方测试值。本地 CLI 0.1.0 无法解析 Dify 原生 `iteration-start`，以云端测试为准。
-- [线上客户开发](https://wmww-g.github.io/YD_Prototype/#/customer-development) 限 Google 搜索获客。GitHub Pages 通过 Vercel 调用 `/api/customer-development`，本机则使用 `npm run dev:operations` 启动的同源接口。两端沿用 `function_name`、五个线索字段和默认每站查 1 个邮箱的规则。
+- [线上客户开发](https://wmww-g.github.io/YD_Prototype/#/customer-development) 限 Google 搜索获客。GitHub Pages 通过 Vercel 调用 `/api/customer-development`，本机则使用 `npm run dev:operations` 启动的同源接口。两端沿用 `function_name` 和五个线索字段。单条与批量按钮都为每站请求最多 10 个公开通用邮箱，按实际命中结果展示。
 - 搜索调用已发布的 Dify Workflow。查邮箱由代理直连 Hunter，最多 4 路并发，邮箱仅用于当前页面。线上配置存入 Vercel Secret，Dify 的 Hunter 分支留空。线上试用仅向已配置的网络开放，批量每次最多查 20 个网站。
 
 ## 项目目标
