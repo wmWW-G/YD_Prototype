@@ -95,13 +95,10 @@ const USER_PREVIEW_DEFAULT_FIELD_IDS = ["logIndex", "usedAt", "userContact", "la
  * @type {number}
  */
 const CUSTOMER_DEV_SEARCH_DURATION_MS = 2400;
+const CUSTOMER_DEV_WEB_BUYER_TYPES = ["不限 / 智能推荐", "进口商", "批发商", "分销商", "经销商"];
 
 /**
- * 客户开发联系人当前使用纯前端模拟数据。
- *
- * 为什么显式保留开关：原型阶段需要先确认交互和信息层级，同时必须确保点击按钮
- * 不会调用真实供应商或消耗额度。以后恢复真实接口时，只能在重新完成安全与额度
- * 验收后关闭此开关。
+ * 尚未接入真实服务的获客来源继续使用模拟联系人。
  *
  * @type {boolean}
  */
@@ -6899,6 +6896,10 @@ function isCustomerDevGitHubDemoHost() {
   return String(window.location.hostname || "").toLowerCase().endsWith(".github.io");
 }
 
+function isCustomerDevLiveGoogle() {
+  return state.customerDevSource === "google" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
+}
+
 /**
  * 返回模拟公司在当前市场常见的企业后缀。
  *
@@ -7317,6 +7318,58 @@ async function fetchCustomerDevHunterContacts(lead) {
   };
 }
 
+async function requestCustomerDevWeb(action) {
+  const response = await fetch("/api/customer-development", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(action)
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.message || "请求暂时无法完成，请稍后再试。");
+  return payload;
+}
+
+async function fetchCustomerDevGoogleLeads(brief) {
+  const result = await requestCustomerDevWeb({
+    function_name: "search_leads",
+    keyword: brief.product,
+    target_country: brief.market,
+    target_buyer_type: CUSTOMER_DEV_WEB_BUYER_TYPES.slice(1).includes(brief.role) ? brief.role : "不限"
+  });
+  if (!Array.isArray(result.leads)) throw new Error("暂时无法读取客户名单，请稍后再试。");
+  const industry = getCustomerDevProductIndustryLabel(brief);
+  const leads = result.leads.map((row, index) => {
+    const company = row.company_name;
+    const websiteUrl = normalizeCustomerDevExternalUrl(row.website, "website");
+    const identity = getCustomerDevCompanyIdentity(company, websiteUrl);
+    return {
+      id: `web-search-${index}`, company, displayCompany: identity.displayName,
+      companyDomain: identity.domain, companyInitial: identity.initial,
+      website: websiteUrl, websiteUrl, contactUrl: normalizeCustomerDevExternalUrl(row.contact_url, "website"),
+      countryName: row.country, location: row.country, type: industry, industry,
+      buyerType: row.buyer_type, dataProvider: "web-search", contacts: [],
+      contactLookupStatus: "idle", contactCountStatus: "idle"
+    };
+  });
+  return { leads, total: leads.length, mode: "web-search" };
+}
+
+async function fetchCustomerDevWebContacts(websites) {
+  const result = await requestCustomerDevWeb({
+    function_name: "get_contact", company_website: websites.join("\n"), contacts_per_website: 1
+  });
+  if (!Array.isArray(result.contacts)) throw new Error("暂时无法读取联系方式，请稍后再试。");
+  return new Map(result.contacts.map(group => [group.domain, group.emails]));
+}
+
+function customerDevWebContactResult(lead, groups) {
+  const domain = lead.companyDomain === "kerbl.pet" ? "kerbl.com" : lead.companyDomain;
+  const emails = groups.get(domain);
+  if (!Array.isArray(emails)) throw new Error("联系方式暂时无法查询，请稍后再试。");
+  const contacts = emails.map(email => normalizeCustomerDevHunterContact({ email, type: "generic" })).filter(Boolean);
+  return { contacts, total: contacts.length, acceptAll: false, provider: "hunter" };
+}
+
 /**
  * 免费查询一家公司域名下可获取的联系人数量。
  *
@@ -7408,6 +7461,7 @@ async function runCustomerDevHunterLookup(leadId, options = {}) {
   if (!lead || lead.contactLookupStatus === "loading") {
     return;
   }
+  const requestId = state.customerDevSearchRequestId;
 
   updateCustomerDevLeadContacts(leadId, {
     contactLookupStatus: "loading",
@@ -7416,9 +7470,12 @@ async function runCustomerDevHunterLookup(leadId, options = {}) {
   renderApp();
 
   try {
-    const result = CUSTOMER_DEV_USE_MOCK_CONTACTS
-      ? await fetchCustomerDevMockContacts(lead)
-      : await fetchCustomerDevHunterContacts(lead);
+    const result = lead.dataProvider === "web-search"
+      ? customerDevWebContactResult(lead, await fetchCustomerDevWebContacts([lead.companyDomain]))
+      : CUSTOMER_DEV_USE_MOCK_CONTACTS
+        ? await fetchCustomerDevMockContacts(lead)
+        : await fetchCustomerDevHunterContacts(lead);
+    if (state.customerDevSearchRequestId !== requestId) return;
     updateCustomerDevLeadContacts(leadId, {
       contacts: result.contacts,
       contactLookupStatus: result.contacts.length ? "ready" : "empty",
@@ -7454,6 +7511,7 @@ async function runCustomerDevHunterLookup(leadId, options = {}) {
     renderApp();
     if (!silent) showToast("暂未找到这家公司的公开联系人");
   } catch (error) {
+    if (state.customerDevSearchRequestId !== requestId) return;
     const message = error instanceof Error ? error.message.trim() : "联系人查询失败，请稍后再试。";
     updateCustomerDevLeadContacts(leadId, {
       contactLookupStatus: "error",
@@ -7485,6 +7543,11 @@ async function runCustomerDevBatchEmailLookup() {
     return;
   }
 
+  if (state.customerDevDataMode === "web-search") {
+    await runCustomerDevWebBatchLookup(leadIds);
+    return;
+  }
+
   state.customerDevBatchLookupLoading = true;
   renderApp();
 
@@ -7497,6 +7560,46 @@ async function runCustomerDevBatchEmailLookup() {
   state.customerDevBatchLookupLoading = false;
   renderApp();
   showToast(`已完成 ${leadIds.length} 家公司的联系人获取`);
+}
+
+async function runCustomerDevWebBatchLookup(leadIds) {
+  const leads = state.customerDevLeads.filter(lead => leadIds.includes(lead.id) && lead.companyDomain
+    && !["loading", "ready"].includes(lead.contactLookupStatus));
+  if (!leads.length) {
+    showToast("请选择有官网、待获取联系方式的公司。");
+    return;
+  }
+  const requestId = state.customerDevSearchRequestId;
+  state.customerDevBatchLookupLoading = true;
+  leads.forEach(lead => updateCustomerDevLeadContacts(lead.id, { contactLookupStatus: "loading", contactLookupError: "" }));
+  renderApp();
+  try {
+    const groups = await fetchCustomerDevWebContacts(leads.map(lead => lead.companyDomain));
+    if (state.customerDevSearchRequestId !== requestId) return;
+    let found = 0;
+    for (const lead of leads) {
+      try {
+        const result = customerDevWebContactResult(lead, groups);
+        if (result.contacts.length) found += 1;
+        updateCustomerDevLeadContacts(lead.id, {
+          contacts: result.contacts, contactLookupStatus: result.contacts.length ? "ready" : "empty",
+          contactProvider: result.provider, hunterContactTotal: result.total
+        });
+      } catch (error) {
+        updateCustomerDevLeadContacts(lead.id, { contactLookupStatus: "error", contactLookupError: error.message });
+      }
+    }
+    showToast(`已获取 ${found} 家公司的联系方式`);
+  } catch (error) {
+    if (state.customerDevSearchRequestId !== requestId) return;
+    leads.forEach(lead => updateCustomerDevLeadContacts(lead.id, { contactLookupStatus: "error", contactLookupError: error.message }));
+    showToast(error.message);
+  } finally {
+    if (state.customerDevSearchRequestId === requestId) {
+      state.customerDevBatchLookupLoading = false;
+      renderApp();
+    }
+  }
 }
 
 /**
@@ -7817,6 +7920,10 @@ async function runCustomerDevSearch() {
     await runCustomerDevMapSearch();
     return;
   }
+  if (isCustomerDevLiveGoogle()) {
+    await runCustomerDevCompanySearch(fetchCustomerDevGoogleLeads, "web-search");
+    return;
+  }
   if (CUSTOMER_DEV_MOCK_SOURCE_CONFIG[state.customerDevSource]) {
     await runCustomerDevMockSourceSearch();
     return;
@@ -7831,10 +7938,15 @@ async function runCustomerDevSearch() {
  * @throws {Error} 本函数把接口异常写进页面状态，不继续向事件循环抛出。
  */
 async function runCustomerDevPdlSearch() {
+  await runCustomerDevCompanySearch(fetchCustomerDevPdlCompanies, "pdl");
+}
+
+async function runCustomerDevCompanySearch(fetchCompanies, mode) {
   const requestId = state.customerDevSearchRequestId + 1;
   const briefSnapshot = { ...state.customerDevBrief };
   const sortSnapshot = state.customerDevSort;
   state.customerDevSearchRequestId = requestId;
+  state.customerDevDataMode = mode;
   state.customerDevSearchStatus = "loading";
   state.customerDevSortLoading = false;
   state.customerDevSearchError = "";
@@ -7847,7 +7959,7 @@ async function runCustomerDevPdlSearch() {
 
   const minimumDelay = new Promise((resolve) => window.setTimeout(resolve, CUSTOMER_DEV_SEARCH_DURATION_MS));
   const [searchResult] = await Promise.allSettled([
-    fetchCustomerDevPdlCompanies(briefSnapshot, sortSnapshot),
+    fetchCompanies(briefSnapshot, sortSnapshot),
     minimumDelay
   ]);
 
@@ -7867,11 +7979,11 @@ async function runCustomerDevPdlSearch() {
     state.customerDevSearchStatus = "error";
     state.customerDevSearchError = searchResult.reason instanceof Error
       ? searchResult.reason.message.trim()
-      : "PDL 本地搜索暂时不可用。";
+      : "客户搜索暂时不可用。";
   }
 
   window.location.hash = "#/customer-development/results";
-  if (searchResult.status === "fulfilled") {
+  if (searchResult.status === "fulfilled" && mode !== "web-search") {
     void hydrateCustomerDevContactCounts(searchResult.value.leads.map((lead) => lead.id));
   }
 }
@@ -7972,7 +8084,10 @@ function renderCustomerDevBriefPanel() {
   const isMap = state.customerDevSource === "map";
   const activeSource = CUSTOMER_DEV_SOURCE_OPTIONS.find((source) => source.value === state.customerDevSource)
     || CUSTOMER_DEV_SOURCE_OPTIONS[0];
-  const customerTypes = CUSTOMER_DEVELOPMENT.customerTypes || [];
+  const isWebSearch = isCustomerDevLiveGoogle();
+  const customerTypes = isWebSearch ? CUSTOMER_DEV_WEB_BUYER_TYPES
+    : [...new Set([brief.role, ...(CUSTOMER_DEVELOPMENT.customerTypes || [])])];
+  const selectedRole = customerTypes.includes(brief.role) ? brief.role : customerTypes[0];
   const quantities = CUSTOMER_DEVELOPMENT.quantities || [];
   const sourceTabs = `
     <section class="customer-dev-source-section" aria-labelledby="customer-dev-source-title">
@@ -8006,16 +8121,16 @@ function renderCustomerDevBriefPanel() {
       </div>
       <label class="customer-dev-inline-picker is-role">
         <select data-customer-dev-field="role" aria-label="优先客户类型（可选）">
-          ${[...new Set([brief.role, ...customerTypes])].map((option) => `<option value="${escapeHtml(option)}" ${option === brief.role ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}
+          ${customerTypes.map((option) => `<option value="${escapeHtml(option)}" ${option === selectedRole ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}
         </select>
       </label>
-      <strong>，共</strong>
+      ${isWebSearch ? "" : `<strong>，共</strong>
       <label class="customer-dev-inline-picker is-quantity">
         <select data-customer-dev-field="quantity" aria-label="目标客户数量">
           ${quantities.map((quantity) => `<option value="${escapeHtml(quantity)}" ${String(quantity) === brief.quantity ? "selected" : ""}>${escapeHtml(quantity)}</option>`).join("")}
         </select>
       </label>
-      <strong>家</strong>
+      <strong>家</strong>`}
     </div>
   `;
 
@@ -8362,14 +8477,15 @@ function renderCustomerDevSearchingPanel() {
   const mapBrief = state.customerDevMapBrief;
   const isMap = state.customerDevSource === "map";
   const isDemo = isCustomerDevGitHubDemoHost();
-  const mockSourceConfig = CUSTOMER_DEV_MOCK_SOURCE_CONFIG[state.customerDevSource] || null;
+  const isWebSearch = isCustomerDevLiveGoogle();
+  const mockSourceConfig = isWebSearch ? null : CUSTOMER_DEV_MOCK_SOURCE_CONFIG[state.customerDevSource] || null;
   const mapCategoryLabel = getCustomerDevMapCategoryDisplayLabel(mapBrief.category);
-  const searchStatus = mockSourceConfig
+  const searchStatus = isWebSearch ? "正在搜索公开企业" : mockSourceConfig
     ? mockSourceConfig.searchStatus
     : isMap
       ? isDemo ? "Foursquare 地图获客原型生成中" : "Foursquare OS Places 本地查询中"
       : isDemo ? "GitHub Pages 演示名单生成中" : "PDL 免费公司库查询中";
-  const searchSteps = mockSourceConfig
+  const searchSteps = isWebSearch ? ["正在搜索目标企业", "正在整理公司名单"] : mockSourceConfig
     ? mockSourceConfig.steps
     : isMap
       ? [
@@ -8400,7 +8516,7 @@ function renderCustomerDevSearchingPanel() {
         <h2>${escapeHtml(mockSourceConfig?.headline || (isMap ? "正在按城市发现潜在商户" : "获客引擎已启动，正在锁定成交机会"))}</h2>
         <p>${isMap
           ? `${escapeHtml(brief.market)} · ${escapeHtml(mapBrief.city)} · ${escapeHtml(mapCategoryLabel)}`
-          : `${escapeHtml(brief.market)} · ${escapeHtml(brief.product)} · ${escapeHtml(brief.role)} · ${escapeHtml(brief.quantity)} 家`}</p>
+          : `${escapeHtml(brief.market)} · ${escapeHtml(brief.product)} · ${escapeHtml(brief.role)}${isWebSearch ? "" : ` · ${escapeHtml(brief.quantity)} 家`}`}</p>
         <div class="customer-dev-search-log">
           ${searchSteps.map((text, index) => `
             <span class="${index < 3 ? "done" : "active"}">${escapeHtml(text)}</span>
@@ -8474,10 +8590,11 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
     || CUSTOMER_DEV_SORT_OPTIONS[0];
   const resultCountText = new Intl.NumberFormat("zh-CN").format(total);
   const isMap = ["foursquare", "foursquare-demo"].includes(state.customerDevDataMode) || state.customerDevSource === "map";
-  const mockSourceConfig = CUSTOMER_DEV_MOCK_SOURCE_CONFIG[state.customerDevSource] || null;
+  const isWebSearch = state.customerDevDataMode === "web-search";
+  const mockSourceConfig = isWebSearch ? null : CUSTOMER_DEV_MOCK_SOURCE_CONFIG[state.customerDevSource] || null;
   const isMockSource = Boolean(mockSourceConfig) || String(state.customerDevDataMode).startsWith("mock-");
   const isDemo = ["demo", "foursquare-demo"].includes(state.customerDevDataMode) || isMockSource;
-  const resultSourceLabel = mockSourceConfig
+  const resultSourceLabel = isWebSearch ? "公司线索" : mockSourceConfig
     ? mockSourceConfig.resultLabel
     : isMap
       ? isDemo ? "Foursquare 地图商户原型" : "Foursquare 真实地点"
@@ -8491,7 +8608,7 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
     return counts;
   }, { high: 0, medium: 0, weak: 0, unknown: 0 });
   const pendingRoleCount = roleCounts.weak + roleCounts.unknown;
-  const roleSummary = isMockSource
+  const roleSummary = isWebSearch ? "" : isMockSource
     ? `本页 ${leads.length} 家 · 联系人流程可操作 · 全部为模拟数据`
     : isMap
     ? `本页 ${leads.length} 家 · ${mapBrief.contact} · 客户类型待核验`
@@ -8503,7 +8620,7 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
   const allSelected = Boolean(leads.length) && selectedCount === leads.length;
 
   if (state.customerDevSearchStatus === "error") {
-    const errorSourceLabel = mockSourceConfig?.resultLabel || (isMap ? "地图地点数据" : "企业数据库");
+    const errorSourceLabel = isWebSearch ? "Google 搜索获客" : mockSourceConfig?.resultLabel || (isMap ? "地图地点数据" : "企业数据库");
     return `
       <section class="customer-dev-brief-summary">
         <div>
@@ -8533,7 +8650,7 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
           <strong>${isMap
             ? `${escapeHtml(brief.market)} · ${escapeHtml(mapBrief.city)} · ${escapeHtml(mapCategoryLabel)}`
             : `${escapeHtml(brief.market)} · ${escapeHtml(brief.product)} · ${escapeHtml(brief.role)}`}</strong>
-          <p>${escapeHtml(resultCountText)} 条 ${escapeHtml(resultSourceLabel)} · ${escapeHtml(roleSummary)}</p>
+          <p>${escapeHtml(resultCountText)} 条 ${escapeHtml(resultSourceLabel)}${roleSummary ? ` · ${escapeHtml(roleSummary)}` : ""}</p>
       </div>
       <a href="#/customer-development" data-customer-dev-reset>重新配置目标</a>
     </section>
@@ -8543,13 +8660,13 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
         <strong>${isMap ? "商户列表" : "公司列表"} <span>${leads.length}</span></strong>
         <small>${escapeHtml(isMockSource
           ? `${mockSourceConfig?.resultLabel || "来源名单"}仅用于原型交互演示`
-          : isMap ? "优先展示公开联系方式更完整、更新较新的商户" : activeSort.description)}</small>
+          : isMap ? "优先展示公开联系方式更完整、更新较新的商户" : isWebSearch ? "" : activeSort.description)}</small>
       </div>
       <div class="customer-dev-table-actions">
-        ${isMap ? "" : isMockSource ? `
+        ${isMap ? "" : isMockSource || isWebSearch ? `
           <button class="customer-dev-batch-email" type="button" data-customer-dev-batch-email
             ${!selectedCount || state.customerDevBatchLookupLoading ? "disabled" : ""}>
-            ${state.customerDevBatchLookupLoading ? "批量获取中…" : `批量获取联系人${selectedCount ? `（${selectedCount}）` : ""}`}
+            ${state.customerDevBatchLookupLoading ? "批量获取中…" : `批量获取${isWebSearch ? "联系方式" : "联系人"}${selectedCount ? `（${selectedCount}）` : ""}`}
           </button>
         ` : `
           <button class="customer-dev-batch-email" type="button" data-customer-dev-batch-email
@@ -8566,7 +8683,7 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
           </label>
         `}
         <button type="button" data-toast="已模拟导出客户列表。">导出</button>
-        ${isMockSource ? "" : `<a href="#/customer-development/searching">${isMap ? "重新搜索地图" : "刷新 PDL"}</a>`}
+        ${isMockSource ? "" : `<a href="#/customer-development/searching">${isMap ? "重新搜索地图" : isWebSearch ? "重新搜索" : "刷新 PDL"}</a>`}
       </div>
     </div>
 
@@ -8579,7 +8696,7 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
                 <th>${isMap ? "地点 / 商户" : "公司"}</th>
                 <th>${isMap ? "城市 / 区域" : "国家 / 地区"}</th>
                 <th>${isMap ? "场所类别" : "行业"}</th>
-                <th>${isMap ? "数据更新" : "公司规模"}</th>
+                <th>${isMap ? "数据更新" : isWebSearch ? "客户类型" : "公司规模"}</th>
                 <th>${isMap ? "公开联系方式" : "联系人"}</th>
                 <th>跟进状态</th>
                 <th>操作</th>
@@ -8590,6 +8707,7 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
                 ? leads.map((lead) => renderCustomerDevLeadRow(lead, selectedLead)).join("")
                 : `<tr class="customer-dev-empty-row"><td colspan="8">${isMap
                   ? "当前城市范围内没有符合这些条件的地点，请调整行业、范围或联系方式。"
+                  : isWebSearch ? "这次没找到公司，试试调整产品、国家或客户类型。"
                   : isMockSource
                     ? "当前模拟条件没有生成公司，请返回调整国家、产品或数量。"
                     : "PDL 当前没有符合这些宽口径条件的公司，请返回调整国家或产品。"}</td></tr>`}
@@ -8625,6 +8743,7 @@ function renderCustomerDevResultsWorkspace(leads, selectedLead) {
  * @throws {Error} 本函数不主动抛异常。
  */
 function renderCustomerDevLeadRow(lead, selectedLead) {
+  const webSearchLead = lead.dataProvider === "web-search";
   const isMap = lead?.mapLead === true;
   const presentation = getCustomerDevLeadPresentation(lead);
   const displayCompany = String(lead.displayCompany || lead.company || "公司名称待核验");
@@ -8650,6 +8769,8 @@ function renderCustomerDevLeadRow(lead, selectedLead) {
         ? `<span class="customer-dev-email-status is-error">加载失败</span>`
         : lookupStatus === "empty"
           ? `<span class="customer-dev-email-status">暂未找到</span>`
+          : webSearchLead
+            ? `<span class="customer-dev-email-status">${companyDomain ? "待获取" : "暂无官网"}</span>`
           : countStatus === "loading"
             ? `<span class="customer-dev-email-status is-loading">数量查询中…</span>`
             : countStatus === "ready"
@@ -8673,7 +8794,7 @@ function renderCustomerDevLeadRow(lead, selectedLead) {
       </td>
       <td>${escapeHtml(isMap ? lead.location : lead.countryName)}</td>
       <td class="customer-dev-industry-cell">${escapeHtml(lead.type)}</td>
-      <td>${escapeHtml(isMap ? lead.updated : (lead.size || "待补充"))}</td>
+      <td>${escapeHtml(isMap ? lead.updated : webSearchLead ? lead.buyerType || "—" : (lead.size || "待补充"))}</td>
       <td class="customer-dev-email-cell">${emailCell}${contacts.length ? `<small>${contactsExpanded ? "明细已展开" : "点击查看明细"}</small>` : ""}</td>
       <td><span class="customer-dev-status-badge is-${escapeHtml(presentation.status)}">${escapeHtml(presentation.statusLabel)}</span></td>
       <td class="customer-dev-row-actions">
@@ -8682,7 +8803,7 @@ function renderCustomerDevLeadRow(lead, selectedLead) {
           ? `<button class="is-primary" type="button" data-toast="已模拟把 ${escapeHtml(displayCompany)} 加入客户库。">加入客户库</button>`
           : contacts.length
           ? `<button class="is-primary" type="button" data-customer-dev-toggle-contacts="${escapeHtml(lead.id)}" aria-expanded="${contactsExpanded}">${contactsExpanded ? "收起联系人" : "展开联系人"}</button>`
-          : `<button class="is-primary" type="button" data-customer-dev-email-lookup="${escapeHtml(lead.id)}" ${lookupStatus === "loading" || !companyDomain || (countStatus === "ready" && availableCount === 0) ? "disabled" : ""}>${lookupStatus === "loading" ? "获取中" : "获取联系人"}</button>`}
+          : `<button class="is-primary" type="button" data-customer-dev-email-lookup="${escapeHtml(lead.id)}" ${lookupStatus === "loading" || !companyDomain || (countStatus === "ready" && availableCount === 0) ? "disabled" : ""}>${lookupStatus === "loading" ? "获取中" : webSearchLead ? "获取联系方式" : "获取联系人"}</button>`}
         <a href="#/agents/customer-research" aria-label="背调 ${escapeHtml(displayCompany)}">背调</a>
       </td>
     </tr>
@@ -8843,7 +8964,8 @@ function renderCustomerDevHunterAction(lead) {
   const hasDomain = Boolean(String(lead?.companyDomain || "").trim());
   const countStatus = String(lead?.contactCountStatus || "idle");
   const availableCount = Math.max(0, Number(lead?.contactCount) || 0);
-  let copy = countStatus === "ready"
+  const webSearchLead = lead.dataProvider === "web-search";
+  let copy = webSearchLead ? "按需查找这家公司的公开企业邮箱。" : countStatus === "ready"
     ? availableCount > 0
       ? `已找到 ${availableCount} 位可获取联系人；获取时最多展示 10 位，并按实际返回邮箱数消耗点数。`
       : "当前域名暂未发现可获取联系人，数量查询不消耗点数。"
@@ -8854,7 +8976,7 @@ function renderCustomerDevHunterAction(lead) {
     const total = Math.max(contacts.length, Number(lead?.hunterContactTotal) || 0);
     copy = lead.contactProvider === "mock"
       ? `已生成 ${contacts.length} 位模拟联系人，仅用于原型演示。`
-      : `已获取 ${contacts.length} 位联系人；该域名共匹配 ${total} 条记录。`;
+      : webSearchLead ? `已获取 ${contacts.length} 个公开企业邮箱。` : `已获取 ${contacts.length} 位联系人；该域名共匹配 ${total} 条记录。`;
     action = `<button type="button" data-customer-dev-open-contacts data-customer-dev-detail-tab="contact">查看联系人资料</button>`;
   } else if (!hasDomain) {
     copy = "这家公司还没有可用于查询联系人的官网域名。";
@@ -8872,7 +8994,7 @@ function renderCustomerDevHunterAction(lead) {
     }
     action = `
       <button type="button" data-customer-dev-hunter-lookup="${escapeHtml(lead.id)}">
-        获取联系人
+        ${webSearchLead ? "获取联系方式" : "获取联系人"}
       </button>
     `;
   }
@@ -8900,6 +9022,7 @@ function renderCustomerDevCompanyPanel(lead) {
     return renderCustomerDevMapPlacePanel(lead);
   }
   const contacts = buildCustomerDevContacts(lead);
+  const webSearchLead = lead.dataProvider === "web-search";
   const activeDetailTab = state.customerDevDetailTab === "contact" && contacts.length
     ? "contact"
     : "overview";
@@ -8920,14 +9043,14 @@ function renderCustomerDevCompanyPanel(lead) {
             </div>
           </div>
           <dl class="customer-dev-facts-grid">
-            <div class="customer-dev-fact">
+            ${webSearchLead ? "" : `<div class="customer-dev-fact">
               <dt>公司规模</dt>
               <dd>${escapeHtml(lead.size)}</dd>
             </div>
             <div class="customer-dev-fact">
               <dt>成立时间</dt>
               <dd>${escapeHtml(lead.founded)}</dd>
-            </div>
+            </div>`}
             <div class="customer-dev-fact">
               <dt>地点</dt>
               <dd>${escapeHtml(lead.location)}</dd>
@@ -8944,14 +9067,19 @@ function renderCustomerDevCompanyPanel(lead) {
                 lead.website && lead.website !== "待补充" ? "官网地址待核验" : "官网待补充"
               )}</dd>
             </div>
-            <div class="customer-dev-fact customer-dev-fact-wide">
+            ${webSearchLead
+              ? (lead.contactUrl ? `<div class="customer-dev-fact customer-dev-fact-wide">
+                  <dt>公开联系页</dt>
+                  <dd>${renderCustomerDevExternalLink(lead.contactUrl, "打开联系页", "")}</dd>
+                </div>` : "")
+              : `<div class="customer-dev-fact customer-dev-fact-wide">
               <dt>LinkedIn 公司页</dt>
               <dd>${renderCustomerDevExternalLink(
                 lead.linkedinUrl,
                 "查看 LinkedIn 公司页",
                 lead.linkedin && lead.linkedin !== "待补充" ? "LinkedIn 地址待核验" : "LinkedIn 待补充"
               )}</dd>
-            </div>
+            </div>`}
           </dl>
         </section>
         ${contacts.length ? `
@@ -13445,6 +13573,9 @@ function handleCustomerDevClick(event) {
     const isKnownSource = CUSTOMER_DEV_SOURCE_OPTIONS.some((source) => source.value === nextSource);
     if (isKnownSource && nextSource !== state.customerDevSource) {
       state.customerDevSource = nextSource;
+      if (isCustomerDevLiveGoogle() && !CUSTOMER_DEV_WEB_BUYER_TYPES.includes(state.customerDevBrief.role)) {
+        state.customerDevBrief.role = CUSTOMER_DEV_WEB_BUYER_TYPES[0];
+      }
       state.customerDevLeads = [];
       state.customerDevSearchTotal = 0;
       state.customerDevSearchStatus = "idle";

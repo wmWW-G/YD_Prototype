@@ -101,7 +101,7 @@ test("联系人按钮默认生成明确标注的模拟数据且不调用真实�
   assert.match(appSource, /CUSTOMER_DEV_USE_MOCK_CONTACTS[\s\S]*fetchCustomerDevMockContacts\(lead\)[\s\S]*fetchCustomerDevHunterContacts\(lead\)/);
   assert.match(appSource, /data-customer-dev-hunter-lookup/);
   assert.match(appSource, /Hunter Domain Search/);
-  assert.match(appSource, />\s*获取联系人\s*</);
+  assert.match(appSource, /webSearchLead \? "获取联系方式" : "获取联系人"/);
   assert.match(appSource, /显示邮箱/);
   assert.match(appSource, /lead\.displayCompany \|\| lead\.company/);
   assert.match(appSource, /renderCustomerDevExternalLink\(lead\.websiteUrl, "访问官方网站", "官网待补充"\)/);
@@ -174,7 +174,7 @@ test("客户公司表支持行内邮箱加载、独立勾选和批量加载", ()
   );
 
   assert.match(workspaceSource, /isMap \? "场所类别" : "行业"/);
-  assert.match(workspaceSource, /isMap \? "数据更新" : "公司规模"/);
+  assert.match(workspaceSource, /isMap \? "数据更新" : isWebSearch \? "客户类型" : "公司规模"/);
   assert.match(workspaceSource, /isMap \? "公开联系方式" : "联系人"/);
   assert.doesNotMatch(workspaceSource, /<th>客户编号<\/th>/);
   assert.doesNotMatch(workspaceSource, /<th>电话<\/th>/);
