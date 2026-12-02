@@ -582,14 +582,15 @@ const customerDevCountryCodeCache = new Map();
  *
  * 为什么使用两个服务端接口：
  * - Vercel 配置接口负责校验并加密保存 Key，继续复用现有 Redis 数据。
- * - Cloudflare 聊天接口负责长 SSE，避免 Vercel 300 秒函数时限中断长任务。
+ * - Cloudflare 聊天接口负责通用长 SSE。YD Artifact 的长报告会产生密集的流事件，使用 Vercel 处理这些事件。
  * - 浏览器永远拿不到已保存的原始 Key，只能看到“已配置”和应用名称。
  *
- * @type {{ config: string, chat: string, kassCrm: string, customerDevelopment: string }}
+ * @type {{ config: string, chat: string, artifactChat: string, kassCrm: string, customerDevelopment: string }}
  */
 const DIFY_PROXY_ENDPOINTS = Object.freeze({
   config: "https://yd-prototype-dify-proxy.vercel.app/api/dify-config",
   chat: "https://yd-prototype-dify-chat.gardengaoo.workers.dev/api/dify-chat",
+  artifactChat: "https://yd-prototype-dify-proxy.vercel.app/api/dify-chat",
   kassCrm: "https://yd-prototype-dify-proxy.vercel.app/api/kass-crm",
   customerDevelopment: "https://yd-prototype-dify-proxy.vercel.app/api/customer-development"
 });
@@ -1763,18 +1764,20 @@ function scheduleDifyStreamRender(featureId, messageId) {
  * 获取配置或聊天代理地址。
  *
  * 为什么允许运行时覆盖：
- * - 正式 GitHub Pages 的配置请求走 Vercel，聊天长流走 Cloudflare。
- * - 本地开发时可设置 window.YD_DIFY_PROXY_ENDPOINTS，分别覆盖两个接口地址。
+ * - 正式 GitHub Pages 的通用聊天走 Cloudflare，YD Artifact 的聊天走 Vercel。
+ * - 本地开发可设置 window.YD_DIFY_PROXY_ENDPOINTS，chat 覆盖所有聊天页面的代理。
  *
  * @param {"config" | "chat" | "kassCrm"} kind - 需要的代理类型。
+ * @param {string} [featureId] - 发起聊天的页面标识。
  * @returns {string} 完整接口地址。
  * @throws {Error} kind 不存在时抛出。
  */
-function getDifyProxyEndpoint(kind) {
+function getDifyProxyEndpoint(kind, featureId) {
   const injected = window.YD_DIFY_PROXY_ENDPOINTS?.[kind];
+  const endpointKey = kind === "chat" && featureId === "yd-artifact" ? "artifactChat" : kind;
   const endpoint = typeof injected === "string" && injected.trim()
     ? injected.trim()
-    : DIFY_PROXY_ENDPOINTS[kind];
+    : DIFY_PROXY_ENDPOINTS[endpointKey];
 
   if (!endpoint) {
     throw new Error("Dify 代理地址未配置。");
@@ -17576,7 +17579,7 @@ async function sendDifyFeatureDraft(draft) {
       scheduleDifyStreamRender(featureId, pendingAnswerId);
     };
 
-    const response = await fetch(getDifyProxyEndpoint("chat"), {
+    const response = await fetch(getDifyProxyEndpoint("chat", featureId), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

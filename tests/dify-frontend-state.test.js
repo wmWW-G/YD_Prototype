@@ -1313,7 +1313,7 @@ test("does not abort a healthy Dify stream after a fixed absolute duration", () 
   assert.doesNotMatch(senderSource, /240 秒/);
 });
 
-test("uses Cloudflare for long chat streams while keeping config saves on Vercel", () => {
+test("uses Vercel for YD Artifact streams and Cloudflare for other chats", () => {
   const source = fs.readFileSync(path.join(__dirname, "../src/app.js"), "utf8");
   const endpointsStart = source.indexOf("const DIFY_PROXY_ENDPOINTS");
   const endpointsEnd = source.indexOf("});", endpointsStart) + 3;
@@ -1323,6 +1323,19 @@ test("uses Cloudflare for long chat streams while keeping config saves on Vercel
   assert.match(endpointsSource, /config:\s*"https:\/\/yd-prototype-dify-proxy\.vercel\.app\/api\/dify-config"/);
   assert.match(endpointsSource, /chat:\s*"https:\/\/yd-prototype-dify-chat\.gardengaoo\.workers\.dev\/api\/dify-chat"/);
   assert.doesNotMatch(endpointsSource, /chat:\s*"https:\/\/yd-prototype-dify-proxy\.vercel\.app/);
+  const resolverStart = source.indexOf("function getDifyProxyEndpoint(");
+  const resolverEnd = source.indexOf("\n/**", resolverStart);
+  const resolverSource = source.slice(resolverStart, resolverEnd);
+  const sandbox = { window: {} };
+  vm.runInNewContext(`${endpointsSource}\n${resolverSource}\nresolve = getDifyProxyEndpoint;`, sandbox);
+
+  assert.equal(sandbox.resolve("chat", "yd-artifact"), "https://yd-prototype-dify-proxy.vercel.app/api/dify-chat");
+  assert.equal(sandbox.resolve("chat", "customer-research"), "https://yd-prototype-dify-chat.gardengaoo.workers.dev/api/dify-chat");
+  sandbox.window.YD_DIFY_PROXY_ENDPOINTS = { chat: "https://local.example/api/dify-chat" };
+  assert.equal(sandbox.resolve("chat", "yd-artifact"), "https://local.example/api/dify-chat");
+  const senderStart = source.indexOf("async function sendDifyFeatureDraft");
+  const senderEnd = source.indexOf("\n/**", senderStart);
+  assert.match(source.slice(senderStart, senderEnd), /getDifyProxyEndpoint\("chat", featureId\)/);
 });
 
 test("renders GFM-style Markdown tables as safe semantic table HTML", () => {

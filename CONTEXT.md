@@ -100,7 +100,7 @@ Dify 需要环境变量 `GOOGLE_PLACES_API_KEY`、`HUNTER_DISCOVER_API_KEY`。�
 
 因此后续协作时，代码修改要服务于用户的产品原型判断。界面上只呈现用户真实会操作的内容；产品意图、技术说明、扣子调用细节、Dify 调用细节和后续开发注意事项，应沉淀在 `CONTEXT.md`、代码注释、`coze-workflows/` 或 `dify-chatflows/`，不要写进用户可见的原型页面。
 
-AI 工作流是本项目的重要组成部分，但当前主原型仍保持静态前端形态。Coze/扣子工作流资料统一维护在 `coze-workflows/`，Dify 对话应用与 Chatflow 资料统一维护在 `dify-chatflows/`。页面中只表现用户真实会操作的入口、字段和状态；Dify 配置保存继续经 Vercel + Upstash Redis，聊天长 SSE 经 Cloudflare Worker 调用 Dify。新增其它真实 API 前仍必须先确认安全边界和代理方案。
+AI 工作流是本项目的重要组成部分，但当前主原型仍保持静态前端形态。Coze/扣子工作流资料统一维护在 `coze-workflows/`，Dify 对话应用与 Chatflow 资料统一维护在 `dify-chatflows/`。页面中只表现用户真实会操作的入口、字段和状态；Dify 配置保存继续经 Vercel + Upstash Redis。通用聊天通过 Cloudflare Worker 调用 Dify，YD Artifact 通过 Vercel 流式代理调用。新增其它真实 API 前仍必须先确认安全边界和代理方案。
 
 ## 入口在哪里
 
@@ -211,11 +211,11 @@ reverse-yingdan/
 
 - `index.html`：页面骨架，只放必要容器和脚本引用。
 - `sw.js`：自动刷新 Service Worker，让 GitHub Pages 上的 HTML、JS、CSS 优先走网络，减少同事看到旧缓存的概率；由 `src/app.js` 注册。
-- `vercel.json`：Vercel Serverless 配置，用于设置 Dify 配置、通用回滚聊天代理、KASS CRM Agent 网关和内部配置桥接的最大执行时间。
+- `vercel.json`：Vercel Serverless 配置，用于设置 Dify 配置、YD Artifact 聊天代理、KASS CRM Agent 网关和内部配置桥接的最大执行时间。
 - `wrangler.jsonc`：Cloudflare Worker 部署配置；声明长流式 Worker 入口和 Vercel 内部配置接口地址，不包含 Secret。
 - `api/dify-config.js`：Dify 配置接口；GET 只返回掩码和应用摘要，POST 校验 Key 对应的真实 App 类型并覆盖保存。
 - `api/dify-runtime-config.js`：仅供 Cloudflare Worker 调用的私有配置桥接；使用固定时间比较校验内部 Bearer Token，在 Vercel 内读取现有 Redis/环境变量配置，不开放 CORS、不允许缓存。
-- `api/dify-chat.js`：原 Vercel 通用聊天代理，保留为回滚入口；正式前端聊天已切到 Cloudflare Worker。
+- `api/dify-chat.js`：Vercel Dify 流式代理，供 YD Artifact 使用，最长执行 300 秒。通用对话继续使用 Cloudflare Worker。
 - `api/kass-crm.js`：KASS 页面专用的原型 CRM 沙箱，只开放固定 GET / POST action。它按浏览器生成的 `workspace_id` 把虚拟客户资料和虚拟跟进记录隔离保存在现有 Redis 中，不连接真实赢单接口，也不接收 Access Token。网关不提供任意 URL 转发，客户与跟进写入字段由 `lib/kass-crm-gateway.js` 白名单控制。
 - `cloudflare-worker/dify-chat-worker.mjs`：正式 Dify 长流式代理；先通过私有桥接读取当前页面配置，再直接连接 Dify，发送 15 秒 SSE 心跳并复用现有事件归一化逻辑。
 - `lib/dify-*.js`：Dify 模式识别、增量 SSE 解析、跨分块 `<think>` 过滤、公开过程摘要、加解密、Upstash Redis 存储和 HTTP 共用逻辑。
@@ -510,7 +510,7 @@ URL 切换：点击侧边栏会自动用 `history.replaceState` 把 URL 同步�
 - 改产品与市场表格：优先改 `src/data.js` 的 `PRODUCT_ROWS`。
 - 改案例知识库：优先改 `src/data.js` 的 `CASE_CATEGORIES` 和 `CASE_ITEMS`。
 - 改客户开发：它是一级入口，不是 `技能Skill` 子菜单；国家、产品和静态选项优先改 `src/data.js` 的 `CUSTOMER_DEVELOPMENT`；页面结构、PDL 映射、Foursquare 地图条件与结果规范化、客户类型展示、Hunter 按需联系人改 `src/app.js`；地图获客的外贸常用行业与映射改 `customer-development-data-sources/foursquare/category-catalog.json`，官方原始分类改同目录的 `raw-category-catalog.json`；样式改 `src/styles.css` 的 `.customer-dev-*`；PDL 导入、地点查询、排序、Hunter 代理和本地 HTTP 服务改 `customer-development-data-sources/pdl/pdl_local.py`。PDL 免费库没有联系人，不得恢复按域名猜邮箱；Foursquare 地点不得包装成采购商或高意向客户；Hunter 只能由用户点击单家公司后调用。
-- 改通用 Dify 对话页：页面白名单和默认类型改 `src/dify-config.js`；顶栏配置看 `renderDifyConfigBar()`、`loadDifyFeatureConfig()`、`saveDifyFeatureConfig()`；多轮消息存在 `state.difyFeatureSessions[featureId]`；真实调用和浏览器流读取看 `sendDifyFeatureDraft()`；过程 UI 看 `renderDifyProcessPanel()`；Markdown 渲染看 `renderMarkdown()` / `renderInlineMarkdown()`。配置保存看 `api/dify-config.js`，Cloudflare 长流看 `cloudflare-worker/dify-chat-worker.mjs`，私有配置桥接看 `api/dify-runtime-config.js`，上游增量流和过程脱敏看 `lib/dify-api-client.js`；`api/dify-chat.js` 仅保留回滚。
+- 改通用 Dify 对话页：页面白名单和默认类型改 `src/dify-config.js`；顶栏配置看 `renderDifyConfigBar()`、`loadDifyFeatureConfig()`、`saveDifyFeatureConfig()`；多轮消息存在 `state.difyFeatureSessions[featureId]`；真实调用和浏览器流读取看 `sendDifyFeatureDraft()`，代理选择看 `getDifyProxyEndpoint()`。过程 UI 看 `renderDifyProcessPanel()`；Markdown 渲染看 `renderMarkdown()` / `renderInlineMarkdown()`。配置保存在 `api/dify-config.js`，通用聊天使用 `cloudflare-worker/dify-chat-worker.mjs` 和私有配置桥接 `api/dify-runtime-config.js`，YD Artifact 聊天使用 `api/dify-chat.js`。两者共用 `lib/dify-api-client.js` 的流解析和过程脱敏。
 - 改 YD Artifact：入口、Dify 配置和会话仍走上述通用链路；特殊代码块识别、Mermaid/ECharts 本地渲染、受控 `ui` 组件、共享主题令牌和沙箱策略改 `src/dify-artifact.js`，页面视觉改 `src/styles.css` 的 `.yd-artifact-*`；Dify LLM System Prompt 改 `dify-chatflows/技能Skill-YD-Artifact/prompt.md`。默认用户视图不渲染源码入口，内部排障通过 `?artifactDebug=1` 开启。不要执行普通 `html`、远程脚本或未经校验的 SVG；交互代码只能放在显式 `html-artifact` 中，并保持 `sandbox="allow-scripts"`、无 `allow-same-origin` 的边界。
 - 改客户背调顾问：数据改 `src/data.js` 的 `CUSTOMER_RESEARCH_FLOW`；它复用上述通用 Dify 对话壳，但默认应用类型是 Chatflow，内部成本面板仍由 `renderCustomerResearchBillingTracePanel()` 控制。
 - 改客户Kass：优先改 `src/data.js` 的 `KASS_GROUPS`。A 版看 `renderKassCustomerRoster()`、`renderCustomerKassView()` 和 `renderKassWorkspaceTab()`；B 版看 `renderKassNavGroup()`、`renderCustomerKassComparisonView()`、`renderKassComparisonConversation()` 与 `renderKassComparisonContext()`；两版共用的客户工作纸看 `renderKassCustomerHub()` 和 `renderKassFollowupRecord()`，完整客户浮层看 `renderKassCustomerDirectoryModal()`。视觉分别看 `.kass-crm-*` / `.kass-workspace-*` / `.kass-profile-file` / `.kass-profile-memory` / `.kass-background-*` / `.kass-followup-*` / `.kass-roster-*`，以及 B 版 `.kass-compare-*`、侧栏 `.kass-grade-*` 和浮层 `.kass-directory-*`；线上复刻版结构看 `renderCustomerKassOnlineView()`，视觉看 `.kass-online-*`。稳定背调、动态跟进和关联待办必须保持边界，线上真实客户身份和历史不得写入本地样例数据。
@@ -572,7 +572,7 @@ URL 切换：点击侧边栏会自动用 `history.replaceState` 把 URL 同步�
 - 只用虚拟输入做连通性测试，不发送真实客户资料。
 - 真实 API Key 只允许临时用于本机命令或后端环境变量，不落盘。
 - 如果返回包含 `<think>...</think>` 等模型思考标签，正式展示前应过滤，只保留用户可读答案。
-- 顶栏配置仍通过 Vercel `/api/dify-config` 保存：先请求 Dify `/info` 校验类型，再用 AES-256-GCM 加密 Key 并写入 Upstash Redis；GET 只返回掩码和应用摘要。正式聊天通过 Cloudflare Worker 调用 Dify；Worker 使用内部随机 Bearer Token 从 Vercel `/api/dify-runtime-config` 短请求读取运行时配置，普通浏览器无令牌时只能得到 401。未配置 Redis 时，Vercel 仍可读取对应环境变量作为兼容兜底。
+- 顶栏配置通过 Vercel `/api/dify-config` 保存：先请求 Dify `/info` 校验类型，再用 AES-256-GCM 加密 Key 并写入 Upstash Redis。GET 只返回掩码和应用摘要。通用聊天使用 Cloudflare Worker，Worker 用内部 Bearer Token 从 Vercel `/api/dify-runtime-config` 读取运行时配置。YD Artifact 的 Vercel 代理在服务端直接读取配置。未配置 Redis 时，Vercel 可读取对应环境变量作为兼容兜底。
 - 2026-07-14 通用 `/api/dify-chat` 已改为端到端真流式 SSE：Vercel 边读 Dify 边写浏览器，不再等待完整 answer 后返回 JSON。公开事件为 `process`、`answer_delta`、`answer_replace`、`done` 和 `error`；`process` 包含节点、工具、搜索词和 Dify 明确公开的 Agent thought。前端收到新 `process` 时覆盖当前显示并保留最多 40 步历史，收到首个正式答案时自动折叠过程。
 - 2026-07-23 成本监控链路新增 `cost_update` 与 `cost_checksum`：模型成本只在 `node_finished` 后按 `outputs.usage`、`process_data.usage`、`execution_metadata.usage` 的优先级提取；Agent 采用节点汇总，不重复累加内部轮次；工具只在成功日志后入账；同一事件 ID 去重，不同重试事件 ID 分别保留。`message_end` 的全局 usage 只生成 Token 校验，不把可能混合 USD/RMB 的总价当结算金额。事件只保留模型、供应商、Token、原币金额和计费数量，不向浏览器发送 prompt、inputs、observation 或工具结果。
 - Agent 的 `agent_message` 可能既包含“换关键词继续搜索”这类中间话术，也包含最后结论；Chatflow 内运行的 Agent 节点还可能把同类内容发成通用 `message`。代理会结合 Agent 节点的 `node_started` / `node_finished` 生命周期和新的工具/思考步骤 ID 分段：中间段作为浅色 `process` 覆盖显示，只在 `message_end` 时把最后一段提升为正式 `answer_replace`；不在 Agent 节点内的普通 Chatbot/Chatflow `message` 仍按 `answer_delta` 逐块展示。
@@ -586,6 +586,7 @@ URL 切换：点击侧边栏会自动用 `history.replaceState` 把 URL 同步�
 - 2026-07-15 长 Agent 任务复核发现第一版 Worker 把响应依赖的流任务注册进 `ctx.waitUntil()`，约 30 秒后触发 `Network connection lost`；现已移除该调用，由仍在输出的 `TransformStream` 自身维持请求生命周期。随后又发现逐 token 过程事件和结束时二次解析整段 SSE 会触发 Workers Free 10 ms CPU 压力；现改为同一 Agent 段落最多发送少量覆盖更新，并在第一次解析时增量累计最终 ID、usage 和精简计费追踪，不再缓存后二次解析完整原文。
 - 2026-07-15 使用“欧洲手持小风扇市场与销量”做最终长流验收：跨过原 30 秒断点并收到 8 次心跳，最终事件序列包含 `process`、`answer_replace`、`done`；正式答案 6188 字、成功创建 `conversation_id`、无 `error`。优化前同类流约 1.5 MB / 4106 个事件且没有 `done`，优化后约 19 KB / 19 个事件并完整结束。
 - 配置存储所需环境变量：`DIFY_CONFIG_ENCRYPTION_KEY`、`KV_REST_API_URL`、`KV_REST_API_TOKEN`；也兼容 Upstash 常见的 `UPSTASH_REDIS_REST_URL`、`UPSTASH_REDIS_REST_TOKEN`。
+- 2026-12-02 YD Artifact 的一条长报告在原型约 50 秒断流，Dify 后台在 96.5 秒完成。Cloudflare 断流的具体原因待日志确认。YD Artifact 改用现有 Vercel `/api/dify-chat`，虚构客户的真实长报告在 77.6 秒收到完整 `html-artifact` 和 `done`。本地模拟报告渲染、窄屏检查及发布基线上的 200 项测试通过。
 - KASS Agent Chatflow 可使用环境变量 `DIFY_CUSTOMER_KASS_API_KEY`，或在加密配置存储中使用固定 `feature_id=customer-kass`。A/B 只是界面方案，必须共用这一份 Key 和配置。浏览器发送当前原型客户引用、名称、完整页面上下文和随机 `workspace_id`；后者只用于隔离当前浏览器的虚拟数据。
 - KASS 原型 CRM 的固定入口为 `https://yd-prototype-dify-proxy.vercel.app/api/kass-crm`。它复用配置存储已有的 Redis 环境变量，不需要 `KASS_CRM_AGENT_TOKEN`、`YINGDAN_ACCESS_TOKEN` 或 `YINGDAN_USER_ID`，也禁止接入真实赢单接口。支持 `bootstrap_customer`、`update_customer`、`create_followup`、`update_followup`、`delete_followup` 和对应 GET 查询；每次对话结束后，前端重新拉取 `context` 并刷新右侧客户资料与跟进记录。
 - YD Artifact 兜底 Key 使用 `DIFY_YD_ARTIFACT_API_KEY`；市场调研兜底 Key 使用 `DIFY_MARKET_RESEARCH_API_KEY`。客户背调总控必须通过页面配置保存 API Key 和固定 `skill_key=customer-research`，不再读取早期独立 App 的 `DIFY_CUSTOMER_RESEARCH_API_KEY` 或 `DIFY_API_KEY`。任何环境变量值都不能写入仓库或日志。
